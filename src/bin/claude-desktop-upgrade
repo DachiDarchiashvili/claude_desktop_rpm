@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_DIR=$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")
+source "$PROJECT_DIR/src/lib/common.sh"
+
+usage() {
+  cat <<USAGE
+Usage: claude-desktop-upgrade [--check | --help]
+
+Without options: check for a new version, build the RPM and install it.
+  --check   only report whether a new version exists
+  --help    show this help
+USAGE
+}
+
+check_only=false
+case "${1:-}" in
+  "") ;;
+  --check) check_only=true ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+# Unverified read, only to decide whether to build. build.sh verifies signatures.
+index=$(curl -fsSL "$SUITE_URL/$INDEX_PATH") || die "could not download the package index"
+read -r latest _ < <(latest_entry <<<"$index")
+[[ -n $latest ]] || die "could not read the latest version"
+installed=$(rpm -q --qf '%{VERSION}' "$PKG" 2>/dev/null) || installed=none
+
+echo "Installed: $installed"
+echo "Latest:    $latest"
+if [[ $installed == "$latest" ]]; then echo "Already up to date."; exit 0; fi
+if $check_only; then echo "Upgrade available."; exit 0; fi
+
+rpm_file=$(rpm_path "$latest")
+[[ -f $rpm_file ]] || "$PROJECT_DIR/src/build.sh"
+[[ -f $rpm_file ]] || die "the build did not produce $rpm_file; run again"
+
+sudo dnf install --nogpgcheck "$rpm_file"
+
+# Keep the two newest packages, so one is left for rollback.
+printf '%s\n' "$DIST_DIR/$PKG"-*."$ARCH".rpm | sort -V | head -n -2 | xargs -r -d '\n' rm --
+echo "Done. Quit and reopen Claude to use $latest."
